@@ -5,6 +5,7 @@ import { Avatar } from '@/components/Avatar';
 import { Badge } from '@/components/Badge';
 import CrudPage from '@/components/CrudPage';
 import { Icon } from '@/components/Icon';
+import { api } from '@/lib/api';
 import { money, SUPPLIER_TYPES } from '@dist/shared';
 
 interface Supplier { id: string; name: string; phone: string | null; type: string; openingBalance: string; isActive: boolean; balance: string }
@@ -18,6 +19,19 @@ export default function SuppliersPage() {
       deactivateNote={(r) => (Number(r.balance) !== 0
         ? <p className="alert-bar"><b>{r.name} {Number(r.balance) > 0 ? `still has Rs ${money(r.balance)} to be paid.` : `still owes you Rs ${money(Math.abs(Number(r.balance)))}.`}</b> Hiding does not clear it; hidden suppliers are just left out of the lists and the dashboard. To remove the amount, change the opening balance or cancel the purchases first.</p>
         : null)}
+      purge={{
+        permission: 'USER_MANAGE',
+        usage: async (r) => {
+          const u = await api<{ balance: string; purchases: number; returns: number; payments: number; empties: number }>(`/suppliers/${r.id}/usage`);
+          const parts = [[u.purchases, 'purchase'], [u.returns, 'return'], [u.payments, 'payment'], [u.empties, 'empties entry']].filter(([n]) => Number(n) > 0).map(([n, w]) => `${n} ${w}${Number(n) === 1 ? '' : w === 'empties entry' ? '' : 's'}`.replace('empties entry', Number(n) === 1 ? 'empties entry' : 'empties entries'));
+          return (
+            <>
+              <p>This removes <b>{r.name}</b> with everything on its ledger{parts.length ? `: ${parts.join(', ')}` : ''}. {Number(u.balance) !== 0 ? <b>The Rs {money(Math.abs(Number(u.balance)))} {Number(u.balance) > 0 ? 'owed to them' : 'they owe you'} is cleared with it.</b> : 'Nothing is owed either way.'}</p>
+              <p>Stock that came in through its purchases stays where it is, but those purchase bills and payments are gone from the reports and the day-end cash.</p>
+            </>
+          );
+        },
+      }}
       editPermission="MASTER_DATA_EDIT"
       icon="suppliers"
       formDescription="Companies and mills you buy from. Purchases, payments and returns go on their ledger."

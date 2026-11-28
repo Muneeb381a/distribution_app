@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Module, Param, Patch, Post, Put, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Module, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { PartialType } from '@nestjs/mapped-types';
 import { Type } from 'class-transformer';
 import { IsArray, IsBoolean, IsEnum, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUUID, Max, Min, ValidateIf, ValidateNested } from 'class-validator';
@@ -182,6 +182,43 @@ class MasterDataController {
     const row = await this.prisma.supplier.update({ where: { id }, data: dto });
     await this.audit.log(u.id, 'UPDATE', 'Supplier', id, before, row);
     return row;
+  }
+
+  /** What a supplier has on record, so the screen can say what deleting it will remove. */
+  private async supplierUsage(id: string) {
+    const [supplier, purchases, returns, payments, empties] = await Promise.all([
+      this.prisma.supplier.findUniqueOrThrow({ where: { id } }),
+      this.prisma.purchase.count({ where: { supplierId: id } }),
+      this.prisma.purchaseReturn.count({ where: { supplierId: id } }),
+      this.prisma.supplierPayment.count({ where: { supplierId: id } }),
+      this.prisma.supplierEmptiesLedger.count({ where: { supplierId: id } }),
+    ]);
+    const [row] = await withSupplierBalances(this.prisma, [supplier]);
+    return { name: supplier.name, balance: row.balance, purchases, returns, payments, empties };
+  }
+
+  @Get('suppliers/:id/usage') @RequirePermissions('USER_MANAGE')
+  supplierUsageOf(@Param('id') id: string) {
+    return this.supplierUsage(id);
+  }
+
+  /**
+   * Removes a supplier for good, with its opening balance, purchases, returns, payments and empties,
+   * so nothing is owed to or by it any more. Stock that came in through its purchases stays where it is.
+   */
+  @Delete('suppliers/:id') @RequirePermissions('USER_MANAGE')
+  async deleteSupplier(@Param('id') id: string, @CurrentUser() u: AuthUser) {
+    const usage = await this.supplierUsage(id);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.supplierEmptiesLedger.deleteMany({ where: { supplierId: id } });
+      await tx.supplierLedger.deleteMany({ where: { supplierId: id } });
+      await tx.supplierPayment.deleteMany({ where: { supplierId: id } });
+      await tx.purchaseReturn.deleteMany({ where: { supplierId: id } }); // lines go with it
+      await tx.purchase.deleteMany({ where: { supplierId: id } }); // lines go with it
+      await tx.supplier.delete({ where: { id } });
+    });
+    await this.audit.log(u.id, 'DELETE', 'Supplier', id, usage, undefined);
+    return { ok: true, removed: usage };
   }
 
   // ----- employees -----

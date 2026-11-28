@@ -69,6 +69,8 @@ interface Props<T extends { id: string }> {
   listPath?: string;
   /** A warning shown in the "Deactivate?" question for a row, e.g. that it still owes money. */
   deactivateNote?: (row: T) => ReactNode;
+  /** Lets a row be deleted for good. `usage` says, in the question, what goes with it. */
+  purge?: { permission: Permission; usage: (row: T) => Promise<ReactNode> };
 }
 
 type Row = { id: string; isActive?: boolean } & Record<string, unknown>;
@@ -81,7 +83,7 @@ function textOf(v: unknown, f: Field): string {
   return String(v);
 }
 
-export default function CrudPage<T extends { id: string }>({ title, path, fields, columns, editPermission, toBody, extraRowActions, noun, icon = 'file', editable = true, sections, formDescription, preview, summary, listPath, deactivateNote }: Props<T>) {
+export default function CrudPage<T extends { id: string }>({ title, path, fields, columns, editPermission, toBody, extraRowActions, noun, icon = 'file', editable = true, sections, formDescription, preview, summary, listPath, deactivateNote, purge }: Props<T>) {
   const [rows, setRows] = useState<T[] | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
@@ -90,7 +92,8 @@ export default function CrudPage<T extends { id: string }>({ title, path, fields
   const [initial, setInitial] = useState('');
   const [filter, setFilter] = useState('');
   const [showInactive, setShowInactive] = useState(false);
-  const canEdit = can(useUser(), editPermission);
+  const me = useUser();
+  const canEdit = can(me, editPermission);
   const toast = useToast();
   const confirm = useConfirm();
   const formRef = useRef<HTMLDivElement>(null);
@@ -178,6 +181,24 @@ export default function CrudPage<T extends { id: string }>({ title, path, fields
       toast.error((err as Error).message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function purgeRow(r: T) {
+    const name = String((r as unknown as Row).name ?? singular);
+    try {
+      const body = await purge!.usage(r);
+      if (!(await confirm({
+        title: `Delete ${name} for good?`,
+        body: <>{body}<p><b>This cannot be undone.</b> To only hide it, use Deactivate instead.</p></>,
+        confirmLabel: 'Delete for good',
+        danger: true,
+      }))) return;
+      await api(`${path}/${r.id}`, { method: 'DELETE' });
+      toast.success(`${name} deleted`);
+      await load();
+    } catch (err) {
+      toast.error((err as Error).message);
     }
   }
 
@@ -287,6 +308,7 @@ export default function CrudPage<T extends { id: string }>({ title, path, fields
                           {hasActive && (inactive
                             ? <button type="button" className="secondary" onClick={() => setActive(r, true)}>Activate</button>
                             : <button type="button" className="secondary icon-only danger-hover" onClick={() => setActive(r, false)} aria-label={`Deactivate ${String((r as unknown as Row).name ?? '')}`} title="Deactivate"><Icon name="ban" /></button>)}
+                          {purge && can(me, purge.permission) && <button type="button" className="secondary icon-only danger-hover" onClick={() => void purgeRow(r)} aria-label={`Delete ${String((r as unknown as Row).name ?? '')} for good`} title="Delete for good"><Icon name="trash" /></button>}
                         </>
                       )}
                     </div>

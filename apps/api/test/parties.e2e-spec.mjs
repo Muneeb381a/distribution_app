@@ -47,6 +47,30 @@ describe('a supplier that has been hidden', () => {
   });
 });
 
+describe('a supplier deleted for good', () => {
+  it('goes with its balance, purchases and payments, and the stock stays', async () => {
+    const before = Number((await dash()).payable);
+    const s = ok(await t.owner.post('/suppliers', { name: uniq('Gone Traders'), openingBalance: 5000 }));
+    const godown = ok(await t.owner.get('/locations')).find((l) => l.type === 'GODOWN');
+    const cat = ok(await t.owner.get('/categories?line=BOTTLES'))[0];
+    const p = ok(await t.owner.post('/products', { categoryId: cat.id, name: uniq('Cola'), size: '1 L', baseUnit: 'BOTTLE', units: [{ unitName: 'BOTTLE', factorToBase: 1 }, { unitName: 'CARTON', factorToBase: 6 }] }));
+    ok(await t.owner.post('/purchases', { supplierId: s.id, locationId: godown.id, items: [{ productId: p.id, unitName: 'CARTON', qty: 2, unitPrice: 500 }] }));
+    ok(await t.owner.post('/supplier-payments', { supplierId: s.id, amount: 200, method: 'CASH' }));
+    expect(Number((await dash()).payable)).toBe(before + 5000 + 1000 - 200);
+
+    const usage = ok(await t.owner.get(`/suppliers/${s.id}/usage`));
+    expect(usage).toMatchObject({ purchases: 1, payments: 1 });
+    expect(Number(usage.balance)).toBe(5800);
+
+    ok(await t.owner.delete(`/suppliers/${s.id}`));
+    expect(Number((await dash()).payable)).toBe(before);
+    expect(ok(await t.owner.get('/suppliers?includeInactive=true')).some((x) => x.id === s.id)).toBe(false);
+    const held = ok(await t.owner.get(`/stock?locationId=${godown.id}&search=${encodeURIComponent(p.name)}`)).find((r) => r.productId === p.id);
+    expect(Number(held.ok)).toBe(12);
+    expect((await t.owner.delete(`/suppliers/${s.id}`)).status).toBe(404);
+  });
+});
+
 describe('a customer that has been hidden', () => {
   it('stops counting in what customers owe, and can still be found with the balance', async () => {
     const before = Number((await dash()).khata.receivable);
