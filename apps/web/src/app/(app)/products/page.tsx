@@ -58,7 +58,8 @@ export default function ProductsPage() {
   const [changingRates, setChangingRates] = useState(false);
   const [cat, setCat] = useState('');
   /** What the stock is worth at cost; null for people who may not see money figures. */
-  const [worth, setWorth] = useState<Worth | null>(null);
+  const [worthBoth, setWorthBoth] = useState<Record<Line, Worth> | null>(null);
+  const worth = worthBoth?.[line] ?? null;
   const valueOf = (id: string) => worth?.products.find((x) => x.productId === id);
   const [view, setView] = useState<'list' | 'cards'>('list');
   // The view you last used comes back next time (read after mount so the server and browser render the same first).
@@ -75,12 +76,12 @@ export default function ProductsPage() {
         api<Category[]>('/categories'),
         api<Price[]>('/product-prices'),
         api<{ productId: string; ok: string }[]>('/stock').catch(() => []),
-        api<Worth>(`/stock/worth?line=${line}`).catch(() => null),
+        Promise.all([api<Worth>('/stock/worth?line=BOTTLES'), api<Worth>('/stock/worth?line=RICE')]).then(([BOTTLES, RICE]) => ({ BOTTLES, RICE })).catch(() => null),
       ]);
       const held: Record<string, number> = {};
       for (const r of st) held[r.productId] = (held[r.productId] ?? 0) + Number(r.ok);
       setOnHand(held);
-      setWorth(w);
+      setWorthBoth(w);
       setProducts(p);
       setAllCategories(c);
       setPrices(pr);
@@ -206,10 +207,20 @@ export default function ProductsPage() {
         )}
       </div>
 
-      {worth && (
+      {worthBoth && (
         <StatTiles items={[
-          { label: 'Stock worth', value: <><small>Rs</small>{money(worth.stockValue)}</>, sub: worth.uncosted ? `${worth.uncosted} product${worth.uncosted === 1 ? '' : 's'} in stock with no cost, not counted` : 'what is in hand now, at what it cost', icon: 'wallet', tone: worth.uncosted ? 'amber' : 'green' },
-          { label: 'Bought from suppliers', value: <><small>Rs</small>{money(Number(worth.purchased) - Number(worth.sentBack))}</>, sub: Number(worth.sentBack) ? `after Rs ${money(worth.sentBack)} sent back; all time` : 'all time, from purchase bills', icon: 'purchases' },
+          {
+            label: 'Stock worth',
+            value: <><small>Rs</small>{money(Number(worthBoth.BOTTLES.stockValue) + Number(worthBoth.RICE.stockValue))}</>,
+            sub: <Split line={line} bottles={worthBoth.BOTTLES.stockValue} rice={worthBoth.RICE.stockValue} note={worthBoth.BOTTLES.uncosted + worthBoth.RICE.uncosted ? `${worthBoth.BOTTLES.uncosted + worthBoth.RICE.uncosted} in stock with no cost, not counted` : 'in hand now, at what it cost'} />,
+            icon: 'wallet', tone: worthBoth.BOTTLES.uncosted + worthBoth.RICE.uncosted ? 'amber' : 'green',
+          },
+          {
+            label: 'Bought from suppliers',
+            value: <><small>Rs</small>{money(netBought(worthBoth.BOTTLES) + netBought(worthBoth.RICE))}</>,
+            sub: <Split line={line} bottles={netBought(worthBoth.BOTTLES)} rice={netBought(worthBoth.RICE)} note="all time, less what was sent back" />,
+            icon: 'purchases',
+          },
         ]} />
       )}
 
@@ -358,6 +369,19 @@ function ProductTile({ line, size = 40 }: { line: Line; size?: number }) {
 
 /** How it is packed: units bigger than the base unit, and whether empties come back. */
 /** What is in stock, with the bags beside the kg for rice and the peti beside the bottles. */
+const netBought = (w: Worth) => Number(w.purchased) - Number(w.sentBack);
+
+/** Under a total: the same amount for bottles and for rice, the open tab in bold. */
+function Split({ line, bottles, rice, note }: { line: Line; bottles: string | number; rice: string | number; note: string }) {
+  return (
+    <span className="worth-split">
+      <span className={line === 'BOTTLES' ? 'on' : ''}>Bottles <b>Rs {money(bottles)}</b></span>
+      <span className={line === 'RICE' ? 'on' : ''}>Rice <b>Rs {money(rice)}</b></span>
+      <small>{note}</small>
+    </span>
+  );
+}
+
 type Worth = { stockValue: string; uncosted: number; purchased: string; sentBack: string; products: { productId: string; value: string | null }[] };
 
 /** What one product's stock is worth at cost, or why it is not known. */
