@@ -57,6 +57,9 @@ export default function ProductsPage() {
   const [editing, setEditing] = useState<Product | 'new' | null>(null);
   const [changingRates, setChangingRates] = useState(false);
   const [cat, setCat] = useState('');
+  /** What the stock is worth at cost; null for people who may not see money figures. */
+  const [worth, setWorth] = useState<Worth | null>(null);
+  const valueOf = (id: string) => worth?.products.find((x) => x.productId === id);
   const [view, setView] = useState<'list' | 'cards'>('list');
   // The view you last used comes back next time (read after mount so the server and browser render the same first).
   useEffect(() => {
@@ -67,15 +70,17 @@ export default function ProductsPage() {
 
   const load = useCallback(async () => {
     try {
-      const [p, c, pr, st] = await Promise.all([
+      const [p, c, pr, st, w] = await Promise.all([
         api<Product[]>(`/products?line=${line}&includeInactive=true`),
         api<Category[]>('/categories'),
         api<Price[]>('/product-prices'),
         api<{ productId: string; ok: string }[]>('/stock').catch(() => []),
+        api<Worth>(`/stock/worth?line=${line}`).catch(() => null),
       ]);
       const held: Record<string, number> = {};
       for (const r of st) held[r.productId] = (held[r.productId] ?? 0) + Number(r.ok);
       setOnHand(held);
+      setWorth(w);
       setProducts(p);
       setAllCategories(c);
       setPrices(pr);
@@ -201,6 +206,13 @@ export default function ProductsPage() {
         )}
       </div>
 
+      {worth && (
+        <StatTiles items={[
+          { label: 'Stock worth', value: <><small>Rs</small>{money(worth.stockValue)}</>, sub: worth.uncosted ? `${worth.uncosted} product${worth.uncosted === 1 ? '' : 's'} in stock with no cost, not counted` : 'what is in hand now, at what it cost', icon: 'wallet', tone: worth.uncosted ? 'amber' : 'green' },
+          { label: 'Bought from suppliers', value: <><small>Rs</small>{money(Number(worth.purchased) - Number(worth.sentBack))}</>, sub: Number(worth.sentBack) ? `after Rs ${money(worth.sentBack)} sent back; all time` : 'all time, from purchase bills', icon: 'purchases' },
+        ]} />
+      )}
+
       <StatTiles items={[
         { label: 'Products', value: activeCount, sub: inactiveCount ? `${inactiveCount} inactive` : 'all active', icon: 'products' },
         { label: 'Categories', value: topCategories.length, sub: line === 'BOTTLES' ? 'brands and companies' : 'rice varieties', icon: 'stock' },
@@ -260,12 +272,13 @@ export default function ProductsPage() {
               <SortTh k="category" sort={sort} toggle={toggle}>Category</SortTh>
               <th>Packing</th>
               <th className="num">In stock</th>
+              {worth && <th className="num">Worth</th>}
               <SortTh k="rate" sort={sort} toggle={toggle} num>Default rate</SortTh>
               {(canEdit || canRate) && <th><span className="sr-only">Actions</span></th>}
             </tr>
           </thead>
           <tbody>
-            {!products && <SkeletonRows cols={canEdit || canRate ? 6 : 5} />}
+            {!products && <SkeletonRows cols={(canEdit || canRate ? 6 : 5) + (worth ? 1 : 0)} />}
             {page.map((p) => (
               <tr key={p.id} className={p.isActive ? '' : 'inactive'}>
                 <td>
@@ -280,11 +293,12 @@ export default function ProductsPage() {
                 <td><span className="cat-path">{(pathOf(p.categoryId) || p.category.name).split(' › ').map((part, i) => <span key={i}>{part}</span>)}</span></td>
                 <td><Packing p={p} /></td>
                 <td className="num"><Held p={p} qty={onHand[p.id]} /></td>
+                {worth && <td className="num"><Worth_ v={valueOf(p.id)} qty={onHand[p.id]} /></td>}
                 <td className="num"><Rates rows={priceOf(p)} /></td>
                 {(canEdit || canRate) && <td>{rowActions(p)}</td>}
               </tr>
             ))}
-            {products && !shown.length && <tr><td colSpan={6}>{emptyState()}</td></tr>}
+            {products && !shown.length && <tr><td colSpan={7}>{emptyState()}</td></tr>}
           </tbody>
         </table>
       ) : (
@@ -304,6 +318,7 @@ export default function ProductsPage() {
                 <span className="cat-path">{(pathOf(p.categoryId) || p.category.name).split(' › ').map((part, i) => <span key={i}>{part}</span>)}{!p.isActive && <span className="badge">Inactive</span>}</span>
                 <Packing p={p} />
                 <div className="prod-card-rates"><span>In stock</span><Held p={p} qty={onHand[p.id]} /></div>
+                {worth && <div className="prod-card-rates"><span>Worth</span><Worth_ v={valueOf(p.id)} qty={onHand[p.id]} /></div>}
                 <div className="prod-card-rates"><span>Default rate</span><Rates rows={priceOf(p)} left /></div>
               </article>
             ))}
@@ -343,6 +358,15 @@ function ProductTile({ line, size = 40 }: { line: Line; size?: number }) {
 
 /** How it is packed: units bigger than the base unit, and whether empties come back. */
 /** What is in stock, with the bags beside the kg for rice and the peti beside the bottles. */
+type Worth = { stockValue: string; uncosted: number; purchased: string; sentBack: string; products: { productId: string; value: string | null }[] };
+
+/** What one product's stock is worth at cost, or why it is not known. */
+function Worth_({ v, qty }: { v: { value: string | null } | undefined; qty: number | undefined }) {
+  if (!qty || qty <= 0) return <span className="muted">—</span>;
+  if (!v || v.value === null) return <span className="muted" title="No purchase cost is recorded yet">No cost</span>;
+  return <b>Rs {money(v.value)}</b>;
+}
+
 function Held({ p, qty }: { p: Product; qty: number | undefined }) {
   if (!qty) return <span className="muted">None</span>;
   return <b className="held">{formatQty(qty, p.units, p.baseUnit)}</b>;

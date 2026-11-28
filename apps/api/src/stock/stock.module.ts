@@ -184,6 +184,43 @@ class StockController {
     };
   }
 
+  /**
+   * What the stock in hand is worth, per kind of product: saleable quantity x the latest purchase cost,
+   * plus what has been bought from suppliers in all (less what was sent back).
+   */
+  @Get('worth') @RequirePermissions('REPORT_VIEW')
+  async worth(@Query('line') line?: string) {
+    const code = line === 'RICE' ? 'RICE' : 'BOTTLES';
+    const productWhere: Prisma.ProductWhereInput = { category: { businessLine: { code } } };
+    const [groups, costs, bought, sentBack] = await Promise.all([
+      this.prisma.stockMovement.groupBy({ by: ['productId'], where: { status: 'OK', product: productWhere }, _sum: { qtyBase: true } }),
+      this.prisma.productCost.findMany({ where: { product: productWhere } }),
+      this.prisma.purchaseItem.aggregate({ where: { purchase: { status: 'ACTIVE' }, product: productWhere }, _sum: { lineTotal: true } }),
+      this.prisma.purchaseReturnItem.aggregate({ where: { product: productWhere }, _sum: { lineTotal: true } }),
+    ]);
+    const cost = new Map(costs.map((c) => [c.productId, c.latestUnitCostBase]));
+    let total = new Prisma.Decimal(0);
+    let uncosted = 0;
+    const products: { productId: string; value: string | null }[] = [];
+    for (const g of groups) {
+      const qty = g._sum.qtyBase ?? new Prisma.Decimal(0);
+      if (qty.lte(0)) continue;
+      const c = cost.get(g.productId);
+      if (!c) { uncosted += 1; products.push({ productId: g.productId, value: null }); continue; }
+      const v = qty.mul(c);
+      total = total.add(v);
+      products.push({ productId: g.productId, value: this.stock.money(v).toString() });
+    }
+    return {
+      line: code,
+      stockValue: this.stock.money(total).toString(),
+      uncosted,
+      purchased: (bought._sum.lineTotal ?? new Prisma.Decimal(0)).toString(),
+      sentBack: (sentBack._sum.lineTotal ?? new Prisma.Decimal(0)).toString(),
+      products,
+    };
+  }
+
   /** Products at or below their reorder level. */
   @Get('low')
   low() {
