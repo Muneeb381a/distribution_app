@@ -96,7 +96,7 @@ class ReportsController {
   async profit(@Query() q: RangeQuery) {
     const { from, to } = range(q);
     const groupBy = q.groupBy ?? 'day';
-    const [items, sales, expenses, receipts] = await Promise.all([
+    const [items, sales, expenses, receipts, goodReturns] = await Promise.all([
       this.prisma.saleItem.findMany({
         where: { sale: { status: 'ACTIVE', date: { gte: from, lte: to } } },
         select: { qtyBase: true, lineTotal: true, unitCostBase: true, sale: { select: { date: true, businessLine: true } } },
@@ -107,6 +107,11 @@ class ReportsController {
       }),
       this.prisma.expense.findMany({ where: { status: 'ACTIVE', date: { gte: from, lte: to } }, select: { date: true, amount: true, category: true, location: { select: { id: true, name: true, type: true } } } }),
       this.prisma.payment.findMany({ where: { status: 'ACTIVE', date: { gte: from, lte: to } }, select: { date: true, amount: true, saleId: true } }),
+      // Goods taken back in good condition go back on the shelf, so their cost comes back off the cost of sales.
+      this.prisma.saleReturnItem.findMany({
+        where: { reason: 'GOOD', sale: { status: 'ACTIVE', date: { gte: from, lte: to } } },
+        select: { qtyBase: true, unitCostBase: true, sale: { select: { date: true, businessLine: true } } },
+      }),
     ]);
 
     type Period = { lines: Record<BusinessLineCode, LineTotals>; expenses: Dec; cash: { paidWithBills: Dec; otherReceipts: Dec; udhaarGiven: Dec }; uncostedLines: number };
@@ -128,6 +133,9 @@ class ReportsController {
       l.sales = l.sales.plus(it.lineTotal);
       if (it.unitCostBase) l.cost = l.cost.plus(it.qtyBase.mul(it.unitCostBase));
       else p.uncostedLines += 1;
+    }
+    for (const r of goodReturns) {
+      if (r.unitCostBase) { const l = get(r.sale.date).lines[r.sale.businessLine]; l.cost = l.cost.minus(r.qtyBase.mul(r.unitCostBase)); }
     }
     for (const s of sales) {
       const p = get(s.date);
@@ -368,10 +376,10 @@ class ReportsController {
       this.prisma.product.findMany({ where: { id: { in: onHand.map((d) => d.productId) } }, select: { id: true, name: true } }),
       this.prisma.location.findMany({ select: { id: true, name: true } }),
     ]);
-    const byReason = (r: 'DAMAGED' | 'EXPIRED') => items.filter((i) => i.reason === r).reduce((s, i) => s.plus(i.creditAmount), ZERO());
+    const byReason = (r: 'DAMAGED' | 'EXPIRED' | 'GOOD') => items.filter((i) => i.reason === r).reduce((s, i) => s.plus(i.creditAmount), ZERO());
     return {
       from: iso(from), to: iso(to),
-      credit: { DAMAGED: byReason('DAMAGED'), EXPIRED: byReason('EXPIRED') },
+      credit: { DAMAGED: byReason('DAMAGED'), EXPIRED: byReason('EXPIRED'), GOOD: byReason('GOOD') },
       items: items.map((i) => ({
         bill: i.sale.billNo, date: i.sale.date, customer: i.sale.customer?.name, product: i.product.name, size: i.product.size,
         qty: i.qty, unitName: i.unitName, reason: i.reason, credit: i.creditAmount,

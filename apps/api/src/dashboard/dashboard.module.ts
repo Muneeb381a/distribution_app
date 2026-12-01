@@ -90,6 +90,25 @@ class DashboardController {
         else t.riceCost = t.riceCost.plus(c);
       }
     }
+    // Goods taken back in good condition go back on the shelf: their cost comes back off the cost of sales.
+    const goodReturns = await this.prisma.saleReturnItem.findMany({
+      where: { reason: 'GOOD', sale: { status: 'ACTIVE', date: { gte: from, lte: today } } },
+      select: { qtyBase: true, unitCostBase: true, sale: { select: { date: true, businessLine: true } } },
+    });
+    for (const r of goodReturns) {
+      if (!r.unitCostBase) continue;
+      const c = r.qtyBase.mul(r.unitCostBase).neg();
+      if (r.sale.date >= monthStart) {
+        m.cost = m.cost.plus(c);
+        if (r.sale.businessLine === 'BOTTLES') m.bottlesCost = m.bottlesCost.plus(c);
+        else m.riceCost = m.riceCost.plus(c);
+      }
+      if (iso(r.sale.date) === todayKey) {
+        t.cost = t.cost.plus(c);
+        if (r.sale.businessLine === 'BOTTLES') t.bottlesCost = t.bottlesCost.plus(c);
+        else t.riceCost = t.riceCost.plus(c);
+      }
+    }
     for (const e of expenses) {
       if (e.date >= monthStart) m.expenses = m.expenses.plus(e.amount);
       if (iso(e.date) === todayKey) t.expenses = t.expenses.plus(e.amount);

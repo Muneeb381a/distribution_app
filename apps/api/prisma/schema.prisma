@@ -453,6 +453,8 @@ enum SaleType {
 enum ReturnReason {
   DAMAGED
   EXPIRED
+  /// Taken back in good condition: goes back into saleable stock, and its cost comes back off the cost of sales.
+  GOOD
 }
 
 enum CustomerLedgerRef {
@@ -549,6 +551,8 @@ model SaleReturnItem {
   rate         Decimal      @db.Decimal(14, 2)
   creditAmount Decimal      @db.Decimal(14, 2)
   reason       ReturnReason
+  /// Cost per base unit when the goods came back (set for every return; used to take the cost back for GOOD ones).
+  unitCostBase Decimal?     @db.Decimal(14, 4)
   sale         Sale         @relation(fields: [saleId], references: [id], onDelete: Cascade)
   product      Product      @relation(fields: [productId], references: [id])
 }

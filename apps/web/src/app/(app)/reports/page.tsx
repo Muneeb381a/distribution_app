@@ -217,7 +217,7 @@ function Profit({ d, from, to, groupBy, onRefresh }: { d: Data; from: string; to
           </div>
         </>
       )}
-      <p className="muted" style={{ fontSize: 13 }}>Qty is in bottles / kg. Cost is the latest purchase price at the time of each sale. Returns credits reduce net sales; the returned stock sits as damaged until written off or sent back to the supplier.</p>
+      <p className="muted" style={{ fontSize: 13 }}>Qty is in bottles / kg. Cost is the latest purchase price at the time of each sale. Returns credits reduce net sales. Damaged or expired returns sit as damaged stock until written off or sent back to the supplier; returns taken back in good condition go back into saleable stock and their cost comes back off the cost of sales.</p>
     </>
   );
 }
@@ -306,6 +306,7 @@ function View({ tab, d }: { tab: Tab; d: Data }) {
         <div className="mini-stats">
           <div className="stat"><span className="label">Damaged credited</span><span className="value"><small>Rs</small>{rupees(d.credit.DAMAGED)}</span></div>
           <div className="stat"><span className="label">Expired credited</span><span className="value"><small>Rs</small>{rupees(d.credit.EXPIRED)}</span></div>
+          <div className="stat"><span className="label">Taken back in good condition</span><span className="value"><small>Rs</small>{rupees(d.credit.GOOD ?? 0)}</span></div>
         </div>
       )}
       {Object.keys(cols).map((k) => (

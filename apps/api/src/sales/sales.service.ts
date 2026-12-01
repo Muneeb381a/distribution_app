@@ -181,11 +181,19 @@ export class SalesService {
       tx.productPrice.findMany({ where: { productId: { in: productIds } } }),
     ]);
 
-    const resolve = async (l: SaleLineDto): Promise<Line> => {
+    const resolve = async (l: SaleLineDto, isReturn = false): Promise<Line> => {
       const p = products.find((x) => x.id === l.productId);
       if (!p?.isActive) throw new BadRequestException('Unknown or inactive product');
       const { qtyBase } = await this.stock.toBase(tx, l.productId, l.unitName, l.qty);
-      const fixed = custRates.find((r) => r.productId === l.productId && r.unitName === l.unitName)?.rate;
+      let fixed = custRates.find((r) => r.productId === l.productId && r.unitName === l.unitName)?.rate;
+      // A return is credited at what it was sold for: this customer's last bill of it, else the last bill of it to anyone,
+      // and only then today's list rate. (A rate typed on the return line still wins.)
+      if (isReturn && !fixed) {
+        const sold = { productId: l.productId, unitName: l.unitName, sale: { status: 'ACTIVE' as const } };
+        const prev = (customer ? await tx.saleItem.findFirst({ where: { ...sold, sale: { ...sold.sale, customerId: customer.id } }, orderBy: { sale: { createdAt: 'desc' } }, select: { rate: true } }) : null)
+          ?? (await tx.saleItem.findFirst({ where: sold, orderBy: { sale: { createdAt: 'desc' } }, select: { rate: true } }));
+        fixed = prev?.rate;
+      }
       // The customer's price list (wholesale falls back to retail); walk-in sales are retail.
       const list = listRate(listPrices, l.productId, l.unitName, customer?.priceTier);
       const rate = new D(rule(() => chooseRate({
@@ -204,8 +212,8 @@ export class SalesService {
         returnableEmpty: p.returnableEmpty,
       };
     };
-    const items = await Promise.all(itemDtos.map(resolve));
-    const returns = await Promise.all(returnDtos.map(async (l) => ({ ...(await resolve(l)), reason: l.reason })));
+    const items = await Promise.all(itemDtos.map((l) => resolve(l)));
+    const returns = await Promise.all(returnDtos.map(async (l) => ({ ...(await resolve(l, true)), reason: l.reason })));
 
     const businessLine = rule(() => checkOneLine(products.map((p) => p.category.businessLine.code)));
 
@@ -316,13 +324,13 @@ export class SalesService {
             returns: {
               create: plan.returns.map((l) => ({
                 productId: l.productId, unitName: l.unitName, qty: l.qty, qtyBase: l.qtyBase, rate: l.rate,
-                creditAmount: l.amount, reason: l.reason!,
+                creditAmount: l.amount, reason: l.reason!, unitCostBase: l.unitCostBase,
               })),
             },
           },
         });
 
-        // Stock: out for items, damaged stock in for returns. Product order keeps lock order stable.
+        // Stock: out for items; a return goes into damaged stock, or back into saleable stock when it came back in good condition. Product order keeps lock order stable.
         for (const l of [...plan.items].sort((a, b) => a.productId.localeCompare(b.productId))) {
           await this.stock.move(tx, {
             productId: l.productId, locationId: dto.locationId, qtyBase: l.qtyBase.neg(), type: 'SALE',
@@ -331,7 +339,7 @@ export class SalesService {
         }
         for (const l of plan.returns) {
           await this.stock.move(tx, {
-            productId: l.productId, locationId: dto.locationId, qtyBase: l.qtyBase, status: 'DAMAGED', type: 'SALE_RETURN',
+            productId: l.productId, locationId: dto.locationId, qtyBase: l.qtyBase, status: l.reason === 'GOOD' ? 'OK' : 'DAMAGED', type: 'SALE_RETURN',
             refType: 'SALE', refId: sale.id, userId: user.id, note: l.reason,
           });
         }
@@ -402,7 +410,7 @@ export class SalesService {
       }
       for (const r of sale.returns) {
         await this.stock.move(tx, {
-          productId: r.productId, locationId: sale.locationId, qtyBase: r.qtyBase.neg(), status: 'DAMAGED', type: 'SALE_CANCEL',
+          productId: r.productId, locationId: sale.locationId, qtyBase: r.qtyBase.neg(), status: r.reason === 'GOOD' ? 'OK' : 'DAMAGED', type: 'SALE_CANCEL',
           refType: 'SALE', refId: sale.id, userId: user.id,
         });
       }

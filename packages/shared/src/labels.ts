@@ -59,6 +59,7 @@ export const SUPPLIER_TYPES = [
 export const RETURN_REASONS = [
   { value: 'DAMAGED', label: 'Damaged', tone: 'red' },
   { value: 'EXPIRED', label: 'Expired', tone: 'amber' },
+  { value: 'GOOD', label: 'Good, back in stock', tone: 'green' },
 ] as const;
 
 export const ATTENDANCE_STATUSES = [

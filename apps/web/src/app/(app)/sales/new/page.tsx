@@ -20,6 +20,7 @@ interface LastBill { id: string; billNo: string; date: string; net: string; rate
 interface Saved { id: string | null; billNo: string; net: string; offline?: OutboxOp }
 interface Line { productId: string; unitName: string; qty: string; rate: string; reason: string }
 interface Collected { productId: string; qty: string }
+type SentLine = { productId: string; unitName: string; qty: number; rate?: number };
 type Priced = { rate: string; amount: string } | undefined;
 
 const blank = (): Line => ({ productId: '', unitName: '', qty: '', rate: '', reason: 'DAMAGED' });
@@ -100,6 +101,8 @@ export default function NewSalePage() {
   const [override, setOverride] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [previewError, setPreviewError] = useState('');
+  // The lines the preview was worked out for, so a rate is never shown against a line that has changed since (kg picked after bag, say).
+  const [previewLines, setPreviewLines] = useState<{ items: SentLine[]; returns: SentLine[] } | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   // One id per form: if a save is retried after a bad connection, the server returns the same bill.
@@ -207,7 +210,7 @@ export default function NewSalePage() {
         ? previewOffline(snap, body, user?.permissions ?? [])
         : api<Preview>('/sales/preview', { method: 'POST', json: body });
       run
-        .then((p) => { setPreview(p); setPreviewError(''); })
+        .then((p) => { setPreview(p); setPreviewLines({ items: body.items, returns: body.returns }); setPreviewError(''); })
         .catch((e) => { setPreview(null); setPreviewError(isNetworkError(e) && !snap ? 'No connection, and this PC has no saved data yet.' : e.message); });
     }, fromSnap ? 120 : 400);
     return () => clearTimeout(t);
@@ -300,9 +303,17 @@ export default function NewSalePage() {
   const canOverride = can(user, 'CREDIT_OVERRIDE');
 
   // preview rows line up with the lines that were actually sent (the valid ones)
-  const sentPrices = (list: Line[], priced?: { rate: string; amount: string }[]): Priced[] => {
+  // A row is only shown while the line still is what the preview was made for: change bag to kg and the old bag
+  // rate must not stay on the line until the new preview arrives.
+  const sentPrices = (list: Line[], priced?: { rate: string; amount: string }[], sent?: SentLine[]): Priced[] => {
     let k = 0;
-    return list.map((l) => (l.productId && l.unitName && Number(l.qty) > 0 ? priced?.[k++] : undefined));
+    return list.map((l) => {
+      if (!(l.productId && l.unitName && Number(l.qty) > 0)) return undefined;
+      const at = k++;
+      const s = sent?.[at];
+      const same = s && s.productId === l.productId && s.unitName === l.unitName && s.qty === Number(l.qty) && (s.rate ?? null) === (l.rate !== '' ? Number(l.rate) : null);
+      return same ? priced?.[at] : undefined;
+    });
   };
 
   const lineRow = (l: Line, i: number, list: Line[], set: typeof setItems, isReturn: boolean, priced: Priced[]) => {
@@ -345,8 +356,8 @@ export default function NewSalePage() {
   const paidShown = head.paidNow !== '' ? Number(head.paidNow) : preview ? Number(preview.paid) : 0;
   const due = Math.max(0, net - paidShown);
   const canSave = !busy && !!preview && (!blocked || override) && !preview.shortages.length;
-  const itemPrices = sentPrices(items, preview?.items);
-  const returnPrices = sentPrices(returns, preview?.returns);
+  const itemPrices = sentPrices(items, preview?.items, previewLines?.items);
+  const returnPrices = sentPrices(returns, preview?.returns, previewLines?.returns);
 
   return (
     <>
