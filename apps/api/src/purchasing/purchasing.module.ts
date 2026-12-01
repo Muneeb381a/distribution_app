@@ -73,6 +73,80 @@ class PurchasingController {
     });
   }
 
+  /**
+   * What has been bought from suppliers, rice and bottles apart, and for each product the rate it was bought at
+   * first, the time before, and now. Rates are per purchase unit (bag, carton...) of the latest purchase, so
+   * an earlier purchase billed in another unit is converted before it is compared.
+   */
+  @Get('purchases/summary') @RequirePermissions('PURCHASE_MANAGE')
+  async summary() {
+    const [items, sentBack] = await Promise.all([
+      this.prisma.purchaseItem.findMany({
+        where: { purchase: { status: 'ACTIVE' } },
+        orderBy: [{ purchase: { date: 'asc' } }, { purchase: { createdAt: 'asc' } }],
+        select: {
+          productId: true, unitName: true, qty: true, qtyBase: true, lineTotal: true,
+          purchase: { select: { date: true, purchaseNo: true, supplier: { select: { name: true } } } },
+          product: { select: { name: true, size: true, category: { select: { businessLine: { select: { code: true } } } } } },
+        },
+      }),
+      this.prisma.purchaseReturnItem.findMany({ select: { lineTotal: true, product: { select: { category: { select: { businessLine: { select: { code: true } } } } } } } }),
+    ]);
+
+    const lines = { RICE: { spent: new D(0), sentBack: new D(0), purchases: new Set<string>() }, BOTTLES: { spent: new D(0), sentBack: new D(0), purchases: new Set<string>() } };
+    const byProduct = new Map<string, typeof items>();
+    for (const it of items) {
+      const code = it.product.category.businessLine.code as 'RICE' | 'BOTTLES';
+      lines[code].spent = lines[code].spent.plus(it.lineTotal);
+      lines[code].purchases.add(it.purchase.purchaseNo);
+      byProduct.set(it.productId, [...(byProduct.get(it.productId) ?? []), it]);
+    }
+    for (const r of sentBack) {
+      const code = r.product.category.businessLine.code as 'RICE' | 'BOTTLES';
+      lines[code].sentBack = lines[code].sentBack.plus(r.lineTotal);
+    }
+
+    const products = [...byProduct.values()].map((rows) => {
+      const last = rows[rows.length - 1];
+      const perUnit = last.qtyBase.div(last.qty); // base units in one of the latest purchase's units
+      const rateOf = (r: (typeof rows)[number]) => r.lineTotal.div(r.qtyBase).mul(perUnit).toDecimalPlaces(2);
+      // One point each time the rate changed (the same rate bought again is not a new rate).
+      const history: { date: Date; rate: Prisma.Decimal; supplier: string }[] = [];
+      for (const r of rows) {
+        const rate = rateOf(r);
+        if (!history.length || !history[history.length - 1].rate.eq(rate)) history.push({ date: r.purchase.date, rate, supplier: r.purchase.supplier.name });
+      }
+      const sum = (f: (r: (typeof rows)[number]) => Prisma.Decimal) => rows.reduce((s, r) => s.plus(f(r)), new D(0));
+      const spent = sum((r) => r.lineTotal);
+      const qtyBase = sum((r) => r.qtyBase);
+      const latest = history[history.length - 1];
+      const before = history.length > 1 ? history[history.length - 2] : null;
+      const first = history[0];
+      const pct = (from: Prisma.Decimal, to: Prisma.Decimal) => (from.gt(0) ? to.minus(from).div(from).mul(100).toDecimalPlaces(1).toString() : null);
+      return {
+        productId: last.productId, name: last.product.name, size: last.product.size,
+        line: last.product.category.businessLine.code,
+        unitName: last.unitName,
+        qty: qtyBase.div(perUnit).toDecimalPlaces(3).toString(),
+        spent: spent.toString(),
+        averageRate: spent.div(qtyBase).mul(perUnit).toDecimalPlaces(2).toString(),
+        purchases: rows.length,
+        first: { date: first.date, rate: first.rate.toString() },
+        before: before && { date: before.date, rate: before.rate.toString() },
+        latest: { date: latest.date, rate: latest.rate.toString(), supplier: latest.supplier },
+        changeSinceFirst: history.length > 1 ? pct(first.rate, latest.rate) : null,
+        changeSinceBefore: before ? pct(before.rate, latest.rate) : null,
+        history: history.map((h) => ({ date: h.date, rate: h.rate.toString(), supplier: h.supplier })),
+      };
+    }).sort((a, b) => Number(b.spent) - Number(a.spent));
+
+    const out = (code: 'RICE' | 'BOTTLES') => ({
+      spent: lines[code].spent.toString(), sentBack: lines[code].sentBack.toString(),
+      net: lines[code].spent.minus(lines[code].sentBack).toString(), purchases: lines[code].purchases.size,
+    });
+    return { RICE: out('RICE'), BOTTLES: out('BOTTLES'), products };
+  }
+
   @Get('purchases/:id') @RequirePermissions('PURCHASE_MANAGE')
   async purchase(@Param('id') id: string) {
     const p = await this.prisma.purchase.findUnique({

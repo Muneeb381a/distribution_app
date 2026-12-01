@@ -6,6 +6,7 @@ import Combobox from '@/components/Combobox';
 import { BusyButton, Empty, SkeletonRows, useConfirm, useToast } from '@/components/Feedback';
 import { DueBadge } from '@/components/Badge';
 import { StatTiles } from '@/components/StatTiles';
+import { PurchaseSummary } from '@/components/PurchaseSummary';
 import { Affix, Field, FormActions, FormCard, FormSection } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { LoadMore, SortTh, usePaged, useSort } from '@/components/Table';
@@ -163,6 +164,7 @@ export default function PurchasesPage() {
           </Field>
         </FormSection>
       </FormCard>
+      <PurchaseSummary refresh={fresh} />
       <div className="section-head"><h2>Purchase history</h2>{list && <span className="count-pill">{list.length}</span>}</div>
       {list && list.length > 0 && (() => {
         const live = list.filter((p) => p.status !== 'CANCELLED');
